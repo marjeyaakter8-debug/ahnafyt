@@ -1,6 +1,8 @@
-// Node 18+. Env: GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, GITHUB_TOKEN, GITHUB_REPO (owner/name), GITHUB_BRANCH (default main)
+// Node 18+. Env: GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, RENDER_API_KEY
+// Only this GitHub account may deploy
+const OWNER = 'marjeyaakter8-debug';
 const http = require('http'), fs = require('fs');
-const { GITHUB_TOKEN, GITHUB_REPO, GITHUB_BRANCH = 'main', PORT = 3000 } = process.env;
+const { RENDER_API_KEY, PORT = 3000 } = process.env;
 const MAX = 50 * 1024 * 1024;
 
 async function api(url, token, body, method) {
@@ -15,16 +17,18 @@ async function api(url, token, body, method) {
 }
 const render = (path, key, body) => api('https://api.render.com/v1/' + path, key, body);
 
-async function deploy({ slug, key, files, repo, token, build = '', publish = '.', env = '', auto = 'no', logo }) {
-  // A visitor's repo is only ever used with the visitor's own token
-  const { SITE_PASSWORD, RENDER_API_KEY } = process.env;
-  if (SITE_PASSWORD && key === SITE_PASSWORD) key = RENDER_API_KEY;
-  if (repo && !token) throw Error('Connect GitHub first');
-  const target = repo || GITHUB_REPO, auth = repo ? token : GITHUB_TOKEN;
-  if (!target || !auth) throw Error('Connect GitHub and choose a repository');
-  if (!/^[\w-]+\/[\w.-]+$/.test(target) || target.endsWith('/..') || target.endsWith('/.')) throw Error('Repo must look like user/repo');
+async function deploy({ slug, files, token, build = '', publish = '.', env = '', auto = 'no', logo }) {
+  if (!token) throw Error('Connect GitHub first');
+  if ((await api('https://api.github.com/user', token)).login !== OWNER) throw Error('This GitHub account is not allowed to deploy');
+  const key = RENDER_API_KEY, target = OWNER + '/mx-sites', auth = token;
+  if (!key) throw Error('Server is missing RENDER_API_KEY');
+  // Create the storage repo on the first deploy
+  await api('https://api.github.com/repos/' + target, auth).catch(e => {
+    if (e.status !== 404) throw e;
+    return api('https://api.github.com/user/repos', auth, { name: 'mx-sites', auto_init: true });
+  });
   const gh = (path, body, method) => api(`https://api.github.com/repos/${target}/${path}`, auth, body, method);
-  if (!/^[a-z0-9-]{3,32}$/.test(slug) || !key || !Array.isArray(files) || !files.length || files.length > 501) throw Error('Invalid request');
+  if (!/^[a-z0-9-]{3,32}$/.test(slug) || !Array.isArray(files) || !files.length || files.length > 501) throw Error('Invalid request');
   if (publish.startsWith('/') || publish.split('/').includes('..')) throw Error('Invalid publish directory');
   const envVars = env.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
     const i = l.indexOf('=');
