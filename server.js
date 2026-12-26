@@ -1,8 +1,6 @@
-// Node 18+. Env: GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, RENDER_API_KEY
-// Only this GitHub account may deploy
-const OWNER = 'marjeyaakter8-debug';
+// Node 18+. Env: SITE_PASSWORD, GITHUB_TOKEN (classic, public_repo scope), RENDER_API_KEY
 const http = require('http'), fs = require('fs');
-const { RENDER_API_KEY, PORT = 3000 } = process.env;
+const { RENDER_API_KEY, GITHUB_TOKEN, SITE_PASSWORD, PORT = 3000 } = process.env;
 const MAX = 50 * 1024 * 1024;
 
 async function api(url, token, body, method) {
@@ -17,17 +15,16 @@ async function api(url, token, body, method) {
 }
 const render = (path, key, body) => api('https://api.render.com/v1/' + path, key, body);
 
-async function deploy({ slug, files, token, build = '', publish = '.', env = '', auto = 'no', logo }) {
-  if (!token) throw Error('Connect GitHub first');
-  if ((await api('https://api.github.com/user', token)).login !== OWNER) throw Error('This GitHub account is not allowed to deploy');
-  const key = RENDER_API_KEY, target = OWNER + '/mx-sites', auth = token;
-  if (!key) throw Error('Server is missing RENDER_API_KEY');
+async function deploy({ slug, files, build = '', publish = '.', env = '', auto = 'no', logo }) {
+  const key = RENDER_API_KEY, auth = GITHUB_TOKEN;
+  if (!key || !auth) throw Error('Server is missing RENDER_API_KEY or GITHUB_TOKEN');
+  const target = (await api('https://api.github.com/user', auth)).login + '/mx-sites';
+  const gh = (path, body, method) => api(`https://api.github.com/repos/${target}/${path}`, auth, body, method);
   // Create the storage repo on the first deploy
   await api('https://api.github.com/repos/' + target, auth).catch(e => {
     if (e.status !== 404) throw e;
     return api('https://api.github.com/user/repos', auth, { name: 'mx-sites', auto_init: true });
   });
-  const gh = (path, body, method) => api(`https://api.github.com/repos/${target}/${path}`, auth, body, method);
   if (!/^[a-z0-9-]{3,32}$/.test(slug) || !Array.isArray(files) || !files.length || files.length > 501) throw Error('Invalid request');
   if (publish.startsWith('/') || publish.split('/').includes('..')) throw Error('Invalid publish directory');
   const envVars = env.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
@@ -79,40 +76,21 @@ async function deploy({ slug, files, token, build = '', publish = '.', env = '',
   return made.service.serviceDetails.url;
 }
 
-const cookie = (name, value, age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
-const read = (req, name) => (req.headers.cookie || '').match(new RegExp('(?:^|; )' + name + '=([^;]*)'))?.[1];
-const go = (res, to, cookies) => { res.writeHead(302, { Location: to, 'Set-Cookie': cookies }); res.end(); };
-
-async function auth(req, res) {
-  const url = new URL(req.url, 'http://x'), { GITHUB_CLIENT_ID: id, GITHUB_CLIENT_SECRET: secret } = process.env;
-  if (url.pathname === '/login') {
-    const state = require('crypto').randomUUID();
-    return go(res, `https://github.com/login/oauth/authorize?client_id=${id}&scope=public_repo&state=${state}`, [cookie('state', state, 600)]);
-  }
-  if (url.pathname === '/logout') return go(res, '/', [cookie('gh', '', 0)]);
-  if (url.pathname === '/callback') {
-    if (!url.searchParams.get('state') || url.searchParams.get('state') !== read(req, 'state')) return go(res, '/', []);
-    const d = await api('https://github.com/login/oauth/access_token', '', { client_id: id, client_secret: secret, code: url.searchParams.get('code') });
-    return go(res, '/', d.access_token ? [cookie('gh', d.access_token, 2592000), cookie('state', '', 0)] : []);
-  }
-  const token = read(req, 'gh');
-  if (!token) { res.writeHead(401); return res.end(); }
-  const list = await api('https://api.github.com/user/repos?per_page=100&sort=updated', token);
-  res.writeHead(200, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(list.filter(r => !r.private && r.permissions.push).map(r => r.full_name)));
-}
-
 http.createServer((req, res) => {
-  if (req.method === 'GET' && /^\/(login|logout|callback|repos)(\?|$)/.test(req.url))
-    return auth(req, res).catch(() => { res.writeHead(502); res.end('GitHub connection failed'); });
+  // The browser asks for SITE_PASSWORD (any username)
+  const given = Buffer.from((req.headers.authorization || '').slice(6), 'base64').toString();
+  if (!SITE_PASSWORD || given.slice(given.indexOf(':') + 1) !== SITE_PASSWORD) {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="MX BD EDITZ"' });
+    return res.end('Password required');
+  }
   const send = (code, text, type = 'text/plain') => { res.writeHead(code, { 'Content-Type': type + '; charset=utf-8' }); res.end(text); };
   if (req.method === 'GET' && req.url === '/') return send(200, fs.readFileSync(__dirname + '/index.html'), 'text/html');
-  if (req.method !== 'POST' || req.url !== '/deploy') return send(404, 'Not found');
+  if (req.method !== 'POST' || req.url !== '/deploy' || req.headers['content-type'] !== 'application/json') return send(404, 'Not found');
   const chunks = []; let n = 0;
   req.on('data', c => { n += c.length; if (n > MAX * 1.45) { send(413, 'Upload is too large'); req.destroy(); } else chunks.push(c); });
   req.on('end', async () => {
     if (res.writableEnded) return;
-    try { send(200, await deploy({ ...JSON.parse(Buffer.concat(chunks)), token: read(req, 'gh') })); }
+    try { send(200, await deploy(JSON.parse(Buffer.concat(chunks)))); }
     catch (e) { send(400, e.message); }
   });
 }).listen(PORT);
