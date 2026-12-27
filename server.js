@@ -15,7 +15,9 @@ async function api(url, token, body, method) {
 }
 const render = (path, key, body) => api('https://api.render.com/v1/' + path, key, body);
 
-async function deploy({ slug, files, build = '', publish = '.', env = '', auto = 'no', logo }) {
+async function deploy({ slug, files, build = '', publish = '.', env = '', auto = 'no', logo, lang = 'static', start = '' }) {
+  const web = lang !== 'static', type = web ? 'web_service' : 'static_site';
+  if (!['static', 'node', 'python'].includes(lang) || (web && (!build || !start))) throw Error('Build and Start commands are required');
   const key = RENDER_API_KEY, auth = GITHUB_TOKEN;
   if (!key || !auth) throw Error('Server is missing RENDER_API_KEY or GITHUB_TOKEN');
   const target = (await api('https://api.github.com/user', auth)).login + '/mx-sites';
@@ -40,13 +42,13 @@ async function deploy({ slug, files, build = '', publish = '.', env = '', auto =
   }
   if (size > MAX * 1.01) throw Error('Files are larger than 50 MB');
   const index = files.find(f => f.path === 'index.html');
-  if (!index) throw Error('index.html is missing');
-  if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(logo))
+  if (!web && !index) throw Error('index.html is missing');
+  if (index && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(logo))
     index.data = Buffer.concat([Buffer.from(index.data, 'base64'), Buffer.from(`\n<link rel="icon" href="${logo}">`)]).toString('base64');
 
   const branch = (await api('https://api.github.com/repos/' + target, auth)).default_branch;
   const found = await render(`services?name=${slug}&limit=20`, key);
-  const mine = found.map(x => x.service).find(s => s.name === slug && s.type === 'static_site' && (s.rootDir === rootDir || s.serviceDetails.publishPath === rootDir));
+  const mine = found.map(x => x.service).find(s => s.name === slug && s.type === type && (s.rootDir === rootDir || s.serviceDetails.publishPath === rootDir));
   const taken = await gh(`contents/sites/${slug}?ref=${branch}`).then(() => true, e => { if (e.status === 404) return false; throw e; });
   if (taken && !mine) throw Error('This link name is already taken');
 
@@ -61,7 +63,9 @@ async function deploy({ slug, files, build = '', publish = '.', env = '', auto =
   const commit = await gh('git/commits', { message: 'Deploy ' + slug, tree: t.sha, parents: [head] });
   await gh('git/refs/heads/' + branch, { sha: commit.sha }, 'PATCH');
 
-  const settings = { branch, autoDeploy, rootDir, serviceDetails: { buildCommand: build, publishPath: publish } };
+  const commands = { buildCommand: build, startCommand: start };
+  const settings = { branch, autoDeploy, rootDir, serviceDetails: web ? { envSpecificDetails: commands } : { buildCommand: build, publishPath: publish } };
+  const fresh = web ? { runtime: lang, plan: 'free', region: 'singapore', envSpecificDetails: commands } : settings.serviceDetails;
   if (mine) {
     await api('https://api.render.com/v1/services/' + mine.id, key, settings, 'PATCH');
     if (envVars.length) await api(`https://api.render.com/v1/services/${mine.id}/env-vars`, key, envVars, 'PUT');
@@ -70,8 +74,8 @@ async function deploy({ slug, files, build = '', publish = '.', env = '', auto =
   }
   const ownerId = (await render('owners', key))[0].owner.id;
   const made = await render('services', key, {
-    type: 'static_site', name: slug, ownerId, envVars,
-    repo: 'https://github.com/' + target, ...settings
+    type, name: slug, ownerId, envVars,
+    repo: 'https://github.com/' + target, ...settings, serviceDetails: fresh
   });
   return made.service.serviceDetails.url;
 }
@@ -80,7 +84,7 @@ http.createServer((req, res) => {
   // The browser asks for SITE_PASSWORD (any username)
   const given = Buffer.from((req.headers.authorization || '').slice(6), 'base64').toString();
   if (!SITE_PASSWORD || given.slice(given.indexOf(':') + 1) !== SITE_PASSWORD) {
-    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="MX BD EDITZ"' });
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="AHNAF YT"' });
     return res.end('Password required');
   }
   const send = (code, text, type = 'text/plain') => { res.writeHead(code, { 'Content-Type': type + '; charset=utf-8' }); res.end(text); };
